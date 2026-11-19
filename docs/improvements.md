@@ -6,6 +6,7 @@
 2. `print --cast-page` crashes when the art is missing — S · open
 3. A `pinyin_overrides` entry of the wrong length is skipped silently — S · open
 4. `check` rejects a non-prose `form` that has no `meter_zh` — S · decision owed
+5. A dropped connection while polling Replicate crashes the whole run — S · open
 
 ## 1. No `picturebook new` command
 
@@ -53,3 +54,13 @@ read on 2026-11-18; not reproduced.
 - 2026-11-18: Kept: a Keep sentence that names the bottom clears a hand-set top in `text-positions`.
 - 2026-11-18: Character drift in text-only colour runs moved to `ideas.md`.
 - 2026-11-18: Docs: the README is split into docs/book-file.md, docs/art.md and docs/print.md, written from the code.
+
+## 5. A dropped connection while polling Replicate crashes the whole run
+
+`ReplicateBackend._call` catches `HTTPError` and `URLError`, but not a bare
+`ConnectionResetError` (an `OSError`). One reset while `_wait` polls a
+prediction ends `generate` with a traceback, and the remaining pages and seeds
+of that command are skipped. The prediction may already be paid for. Retry the
+poll a few times, since a GET is safe to repeat, then fail only that page.
+Seen 2026-11-19 in a Turkeys on the Trail batch.
+
