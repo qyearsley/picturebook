@@ -21,6 +21,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -79,7 +80,8 @@ class Job:
     text: str  # the whole prompt, master style block already on the front
     aspect: str  # the page shape as a ratio, such as "2:3"
     negative: str = ""  # what to keep out of the picture; no current model takes one
-    source: Path | None = None  # a drawing to work from, for --style paint
+    source: Path | None = None  # the image to work from, for --style paint or edit
+    refs: list[Path] = field(default_factory=list)  # filed pages to copy the cast from
 
 
 @dataclass
@@ -200,7 +202,10 @@ class ReplicateBackend(Backend):
     #
     #   path        the owner/name slug
     #   max         how many images one prediction can return
-    #   image_key   the field carrying an input image, for --style paint
+    #   image_key   the field carrying input images (paint, edit, --refs)
+    #   image_list  the field takes a list, so it can carry references too
+    #   images_optional  the model also draws from the prompt alone
+    #   fixed       fields always sent with these values
     #   supports    optional fields this model actually accepts
     #
     # These are the models the books have used. Add a new one only after a
@@ -223,6 +228,16 @@ class ReplicateBackend(Backend):
         "kontext-dev": {"path": "black-forest-labs/flux-kontext-dev", "max": 1,
                         "image_key": "input_image",
                         "supports": {"output_format", "seed"}},
+        # Takes a list of images, or none. Best at a one-detail edit and at
+        # copying a cast from reference pages in a model test on 19 November
+        # 2026. Fields read from its schema that day. It has no seed field, so
+        # each --seeds value is simply another try. A fallback model would
+        # quietly change the look, so it is turned off.
+        "nano-banana-pro": {"path": "google/nano-banana-pro", "max": 1,
+                            "image_key": "image_input", "image_list": True,
+                            "images_optional": True,
+                            "fixed": {"allow_fallback_model": False},
+                            "supports": {"output_format"}},
     }
     DEFAULT_MODEL = "flux-schnell"
 
@@ -282,15 +297,21 @@ class ReplicateBackend(Backend):
             )
         supports = spec.get("supports", set())
         image_key = spec.get("image_key")
-        if bool(image_key) != bool(job.source):
-            raise SystemExit(
-                f"error: model {spec['name']!r} "
-                + ("needs --style paint, which sends it a drawing" if image_key
-                   else "cannot take a drawing. Try --model kontext-pro")
-            )
+        images = ([job.source] if job.source else []) + list(job.refs)
+        if images and not image_key:
+            raise SystemExit(f"error: model {spec['name']!r} cannot take an image. "
+                             f"Try --model nano-banana-pro")
+        if image_key and not images and not spec.get("images_optional"):
+            raise SystemExit(f"error: model {spec['name']!r} needs an image: "
+                             f"use --style paint or edit")
+        if len(images) > 1 and not spec.get("image_list"):
+            raise SystemExit(f"error: model {spec['name']!r} takes one image, so not "
+                             f"--refs. Try --model nano-banana-pro")
         payload = {"prompt": self.line(job), "aspect_ratio": job.aspect}
-        if image_key:
-            payload[image_key] = data_uri(job.source)
+        payload.update(spec.get("fixed", {}))
+        if images:
+            urls = [self._image_url(path, key) for path in images]
+            payload[image_key] = urls if spec.get("image_list") else urls[0]
         # Everything below is optional, so it goes only to a model that takes
         # it. Sending output_format to a model without that field is a 422.
         if "output_format" in supports:
@@ -319,6 +340,29 @@ class ReplicateBackend(Backend):
             files.append(path)
         return Result(job=job, files=files, job_id=prediction.get("id", ""),
                       note=f"{len(files)} file(s)")
+
+    def _image_url(self, path: Path, key: str) -> str:
+        """Upload an input image to Replicate's Files API and return its URL.
+
+        A filed colour page is about 2 MB, too big to inline as a data: URI in
+        the request. If the upload fails, the data: URI is tried anyway, which
+        works for a small drawing.
+        """
+        boundary = uuid.uuid4().hex
+        kind = "jpeg" if path.suffix.lower() in (".jpg", ".jpeg") else "png"
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"content\"; "
+                f"filename=\"{path.name}\"\r\nContent-Type: image/{kind}\r\n\r\n"
+                ).encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+        request = urllib.request.Request(
+            f"{self.API}/files", data=body, method="POST",
+            headers={"Authorization": f"Bearer {key}", "User-Agent": USER_AGENT,
+                     "Content-Type": f"multipart/form-data; boundary={boundary}"})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return json.loads(response.read().decode("utf-8"))["urls"]["get"]
+        except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as err:
+            print(f"  upload of {path.name} failed ({err}); sending it inline")
+            return data_uri(path)
 
     def _wait(self, prediction: dict, key: str, timeout: int = 600) -> dict:
         """Poll until the prediction settles. Replicate is asynchronous."""

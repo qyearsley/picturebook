@@ -6,7 +6,6 @@
 2. `print --cast-page` crashes when the art is missing — S · open
 3. A `pinyin_overrides` entry of the wrong length is skipped silently — S · open
 4. `check` rejects a non-prose `form` that has no `meter_zh` — S · decision owed
-5. No way to fix one detail in a picked image — M · open
 
 ## 1. No `picturebook new` command
 
@@ -34,19 +33,9 @@ Only an unset `background.form` falls back to prose. `"form": "verse"` with no
 needs a meter. Decide, then document it in `docs/book-file.md`. From a code
 read on 2026-11-18; not reproduced.
 
-## 5. No way to fix one detail in a picked image
-
-A picked page with one flaw (a beard, stray text on a package, a missing
-prop) must be generated again from the prompt, and a new seed loses the
-composition. Often the redo is no better and the old pick stays. `--style
-paint` already sends a filed image to Kontext. An `--style edit --instruction
-"..."` mode could send the filed colour art with a short instruction ("remove
-the beard; change nothing else") and land the result in `_incoming/`. Seen
-2026-11-18: about a dozen picked pages across seven books have a beard the
-prompt forbids. Not yet tested whether Kontext keeps a childlike style intact.
-
 ## Settled
 
+- 2026-11-19: Added `--style edit --instruction` and `--refs`, with the `nano-banana-pro` model, after a model test. Input images go up through the Files API.
 - 2026-11-18: Fixed: `import --resize` crops from the centre, applies EXIF rotation, and flattens transparency onto white.
 - 2026-11-18: Fixed: clean errors for a missing import folder, bad --seeds, an out-of-range --pages and an unknown --model (any backend); generate skips a page with no image key, as import does.
 - 2026-11-18: Fixed: the manual backend writes no cache entries and reports "queued, none sent".

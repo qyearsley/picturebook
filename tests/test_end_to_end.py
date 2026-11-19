@@ -564,3 +564,98 @@ class PrintEditionsTest(unittest.TestCase):
         self.assertEqual(cast_source(self.book, name), self.book / "images" / "color" / name)
         self.paint(color=False)
         self.assertEqual(cast_source(self.book, name), self.book / "images" / name)
+
+
+class EditAndRefsTest(unittest.TestCase):
+    """--style edit and --refs, with no network. A stand-in records what is sent."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.book = self.tmp / "pip-forgets"
+        shutil.copytree(EXAMPLE, self.book, ignore=shutil.ignore_patterns("images", "build"))
+        self.color = self.book / "images" / "color"
+        self.color.mkdir(parents=True)
+        for name in ("page-01.png", "page-02.png"):
+            Image.new("RGB", (8, 8), (200, 0, 0)).save(self.color / name)
+        self.old_cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, self.old_cwd)
+
+    def fails_with(self, *argv: str) -> str:
+        with self.assertRaises(SystemExit) as caught:
+            run(*argv)
+        self.assertIsInstance(caught.exception.code, str)
+        return caught.exception.code
+
+    def send(self, *argv: str) -> list[dict]:
+        """Run generate against a fake Replicate and return each payload sent."""
+        from unittest import mock
+
+        from picturebook import backends
+
+        sent = []
+
+        def call(backend, url, key, payload=None):
+            sent.append({"url": url, **payload["input"]})
+            return {"id": "p1", "status": "succeeded", "output": ["https://x/out.png"]}
+
+        png = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(png, "PNG")
+        with mock.patch.object(backends.ReplicateBackend, "_call", call), \
+                mock.patch.object(backends.ReplicateBackend, "_image_url",
+                                  lambda self, path, key: f"https://files/{path.name}"), \
+                mock.patch.object(backends, "credential", lambda name: "key"), \
+                mock.patch.object(backends, "download", lambda url: png.getvalue()):
+            run("generate", str(self.book), "--backend", "replicate", *argv)
+        return sent
+
+    def test_edit_sends_the_filed_colour_art_and_the_instruction(self):
+        [payload] = self.send("--style", "edit", "--instruction", "Remove the hat",
+                              "--pages", "1")
+        self.assertIn("google/nano-banana-pro", payload["url"])
+        self.assertEqual(payload["image_input"], ["https://files/page-01.png"])
+        self.assertTrue(payload["prompt"].startswith("Remove the hat. Keep everything else"))
+        self.assertEqual(payload["aspect_ratio"], "match_input_image")
+        self.assertIs(payload["allow_fallback_model"], False)
+        self.assertNotIn("seed", payload)
+        self.assertTrue((self.color / "_incoming" / "page-01.1.png").exists())
+
+    def test_edit_skips_a_page_with_no_colour_art(self):
+        out = run("generate", str(self.book), "--style", "edit", "--instruction", "x",
+                  "--pages", "1,3", "--dry-run")
+        self.assertIn("skipping, no colour art filed: page-03.png", out)
+        self.assertIn("edits: images/color/page-01.png", out)
+
+    def test_refs_go_with_a_colour_prompt_and_into_the_cache(self):
+        [payload] = self.send("--refs", "1,2", "--pages", "3")
+        self.assertEqual(payload["image_input"],
+                         ["https://files/page-01.png", "https://files/page-02.png"])
+        self.assertTrue(payload["prompt"].startswith("Use the same people as in the reference"))
+        cache = json.loads((self.color / ".generate-cache.json").read_text())
+        [entry] = cache.values()
+        self.assertEqual(entry["refs"], ["page-01.png", "page-02.png"])
+        self.assertEqual(entry["model"], "nano-banana-pro")
+
+    def test_new_reference_art_is_a_new_cache_key(self):
+        self.send("--refs", "1", "--pages", "3")
+        Image.new("RGB", (8, 8), (0, 200, 0)).save(self.color / "page-01.png")
+        self.assertEqual(len(self.send("--refs", "1", "--pages", "3")), 1)
+        self.assertEqual(self.send("--refs", "1", "--pages", "3"), [])
+
+    def test_bad_combinations_are_clean_errors(self):
+        b = str(self.book)
+        self.assertIn("--instruction", self.fails_with("generate", b, "--style", "edit",
+                                                       "--dry-run"))
+        self.assertIn("--instruction", self.fails_with("generate", b, "--instruction", "x",
+                                                       "--dry-run"))
+        self.assertIn("--refs works with", self.fails_with(
+            "generate", b, "--style", "line", "--refs", "1", "--dry-run"))
+        self.assertIn("no colour art filed", self.fails_with(
+            "generate", b, "--refs", "4", "--dry-run"))
+        self.assertIn("takes one image", self.fails_with(
+            "generate", b, "--backend", "replicate", "--model", "kontext-pro",
+            "--style", "edit", "--instruction", "x", "--refs", "2", "--pages", "1"))
+        self.assertIn("cannot take an image", self.fails_with(
+            "generate", b, "--backend", "replicate", "--model", "flux-1.1-pro",
+            "--refs", "1", "--pages", "3"))

@@ -5,13 +5,18 @@ Usage:
 
 Options:
     --backend NAME    manual (default) or replicate.
-    --style NAME      color (default), line or paint. Picks the master style
-                      block. paint colours the filed line art; see below.
+    --style NAME      color (default), line, paint or edit. Picks the master
+                      style block. paint colours the filed line art; edit
+                      changes one thing in the filed colour art. See below.
     --aspect RATIO    Override the art shape, e.g. "1:1".
     --pages LIST      Only these pages, e.g. "cover,1,4". Default is all.
     --model NAME      Replicate model, e.g. flux-1.1-pro. paint defaults to
                       kontext-pro.
     --extra TEXT      Extra text to append to every prompt.
+    --instruction T   For --style edit: the one change to make.
+    --refs LIST       Filed colour pages to copy the cast and style from,
+                      e.g. "5,6". With color or edit. Default model for edit
+                      and --refs: nano-banana-pro.
     --seeds LIST      Several seeds in one run, e.g. "1234,1235". Each seed
                       makes --variants images per page.
     --delay SECONDS   Pause between requests. Replicate allows 6 a minute
@@ -68,7 +73,15 @@ from .backends import BACKENDS, Job, PredictionFailed, ReplicateBackend, Result
 from .bookdata import CHARACTERS_KEY, images_dir, load_book
 
 CACHE_NAME = ".generate-cache.json"
-STYLES = ("color", "line", "paint")
+STYLES = ("color", "line", "paint", "edit")
+
+# Sent after an edit instruction, so the model changes only what it was asked.
+EDIT_KEEP = ("Keep everything else exactly the same: the drawing style, the people, "
+             "the layout and the colours.")
+# Put in front of the prompt when --refs sends filed pages to copy the cast from.
+REF_LEAD = ("Use the same people as in the reference images, with the same faces, "
+            "clothes, heights and builds, and the same drawing style.")
+EDIT_MODEL = "nano-banana-pro"
 
 # The sentence every prompt ends with, naming the part of the frame to leave
 # quiet for the text. `picturebook text-positions` reads the same sentence.
@@ -302,7 +315,8 @@ def negative_prompt(data: dict, style: str) -> str:
 
 
 def jobs_for(data: dict, only: set[str], style: str = "color",
-             aspect_override: str = "", line_dir: Path | None = None) -> list[Job]:
+             aspect_override: str = "", line_dir: Path | None = None,
+             instruction: str = "", color_dir: Path | None = None) -> list[Job]:
     """One Job per page that has a prompt, plus the cover.
 
     Line art uses a page's `line_prompt` when it has one. flux-schnell draws one
@@ -311,9 +325,13 @@ def jobs_for(data: dict, only: set[str], style: str = "color",
 
     Paint sends the drawing filed in `line_dir`, and keeps its shape unless
     `--aspect` says otherwise. A page with no drawing filed yet is left out.
+
+    Edit sends the colour art filed in `color_dir` with `instruction` and no
+    style block, because the picture already has its style. A page with no
+    colour art filed is left out.
     """
-    master = style_block(data, style)
-    if style == "paint":
+    master = "" if style == "edit" else style_block(data, style)
+    if style in ("paint", "edit"):
         aspect = aspect_override or "match_input_image"
     else:
         aspect = aspect_ratio(data.get("page", {}), aspect_override)
@@ -325,10 +343,16 @@ def jobs_for(data: dict, only: set[str], style: str = "color",
             return entry["line_prompt"].strip()
         if style == "paint":
             return paint_prompt(entry, cast_colours(data, entry))
+        if style == "edit":
+            return f"{instruction.strip().rstrip('.')}. {EDIT_KEEP}" if entry else ""
         return (entry.get("prompt") or "").strip()
 
     def source(image: str) -> Path | None:
-        return line_dir / image if style == "paint" and line_dir else None
+        if style == "paint" and line_dir:
+            return line_dir / image
+        if style == "edit" and color_dir:
+            return color_dir / image
+        return None
 
     def wanted(label: str) -> bool:
         return not only or label in only or label.lstrip("0") in only
@@ -370,12 +394,31 @@ def jobs_for(data: dict, only: set[str], style: str = "color",
     if no_image:
         print(f"  skipping, no image name in book-data.json: {', '.join(no_image)}")
 
-    if style == "paint":
+    if style in ("paint", "edit"):
         missing = [job.image for job in jobs if not job.source.exists()]
         if missing:
-            print(f"  skipping, no line art filed: {', '.join(missing)}")
+            what = "line art" if style == "paint" else "colour art"
+            print(f"  skipping, no {what} filed: {', '.join(missing)}")
         jobs = [job for job in jobs if job.source.exists()]
     return jobs
+
+
+def ref_paths(data: dict, refs: str, color_dir: Path) -> list[Path]:
+    """The filed colour art of the pages named in --refs, such as "cover,5,6"."""
+    images = {"cover": (data.get("cover") or {}).get("image", "")}
+    for page in data.get("pages", []):
+        images[str(page.get("n"))] = page.get("image", "")
+    paths = []
+    # In the order given, not parse_pages' set, so the cache key is stable.
+    for label in dict.fromkeys(part.strip() for part in refs.split(",") if part.strip()):
+        image = images.get(label if label == "cover" else label.lstrip("0"))
+        if not image:
+            sys.exit(f"error: --refs names page {label!r}, which the book does not have")
+        path = color_dir / image
+        if not path.exists():
+            sys.exit(f"error: --refs page {label} has no colour art filed ({path})")
+        paths.append(path)
+    return paths
 
 
 def parse_pages(value: str) -> set[str]:
@@ -402,9 +445,11 @@ def cache_key(job: Job, args: argparse.Namespace) -> str:
         RETIRED_STEPS, RETIRED_PX,
     ]
     # Added only when there is a drawing, so line and colour keys made before
-    # paint existed still match.
+    # paint existed still match. References likewise.
     if job.source:
         parts.append(hashlib.sha256(job.source.read_bytes()).hexdigest())
+    for ref in job.refs:
+        parts.append("ref:" + hashlib.sha256(ref.read_bytes()).hexdigest())
     blob = "␟".join(parts)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -431,7 +476,14 @@ def run(project: Path, args: argparse.Namespace) -> int:
         extra_flags=args.extra, model=args.model,
         variants=args.variants, seed=args.seed,
     )
-    jobs = jobs_for(data, only, args.style, args.aspect, art_dir(project, "line"))
+    color_dir = art_dir(project, "color")
+    jobs = jobs_for(data, only, args.style, args.aspect, art_dir(project, "line"),
+                    args.instruction, color_dir)
+    if args.refs:
+        refs = ref_paths(data, args.refs, color_dir)
+        for job in jobs:
+            job.refs = refs
+            job.text = f"{REF_LEAD} {job.text}"
     if not jobs:
         print(f"  {project.name}: nothing to generate")
         return 0
@@ -451,6 +503,10 @@ def run(project: Path, args: argparse.Namespace) -> int:
     if args.dry_run:
         for job in jobs:
             print(f"\n  {job.image}")
+            if job.source and args.style == "edit":
+                print(f"    edits: {job.source.relative_to(project)}")
+            if job.refs:
+                print(f"    refs: {', '.join(r.name for r in job.refs)}")
             print(f"    {backend.line(job)}")
         print("\n  dry run — nothing sent, nothing written")
         return 0
@@ -492,6 +548,7 @@ def run(project: Path, args: argparse.Namespace) -> int:
             "job_id": result.job_id,
             "model": args.model,
             "seed": args.seed,
+            **({"refs": [r.name for r in job.refs]} if job.refs else {}),
             "files": [str(p.relative_to(project)) for p in result.files],
             "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
@@ -530,12 +587,23 @@ def main(argv: list[str] | None = None) -> None:
                     help="seconds between requests (11 avoids Replicate's low-credit limit)")
     ap.add_argument("--pages", default="", help='e.g. "cover,1,4"')
     ap.add_argument("--extra", default="", help="extra text to append to every prompt")
+    ap.add_argument("--instruction", default="",
+                    help='for --style edit: the one change to make, e.g. "remove the text"')
+    ap.add_argument("--refs", default="",
+                    help='filed colour pages to copy the cast and style from, e.g. "5,6"')
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     # kontext-pro kept the drawing better than kontext-dev in a side-by-side test.
     if args.style == "paint" and not args.model:
         args.model = "kontext-pro"
+    if bool(args.instruction) != (args.style == "edit"):
+        sys.exit("error: --style edit needs --instruction, and --instruction needs --style edit")
+    if args.refs and args.style not in ("color", "edit"):
+        sys.exit("error: --refs works with --style color or edit")
+    # nano-banana-pro won the edit and reference tests of 19 November 2026.
+    if (args.style == "edit" or args.refs) and not args.model:
+        args.model = EDIT_MODEL
     try:
         seeds = [int(s) for s in args.seeds.split(",") if s.strip()] or [args.seed]
     except ValueError:
