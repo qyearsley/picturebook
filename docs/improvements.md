@@ -6,6 +6,7 @@
 2. `print --cast-page` crashes when the art is missing — S · open
 3. A `pinyin_overrides` entry of the wrong length is skipped silently — S · open
 4. `check` rejects a non-prose `form` that has no `meter_zh` — S · decision owed
+5. No way to fix one detail in a picked image — M · open
 
 ## 1. No `picturebook new` command
 
@@ -32,6 +33,17 @@ Only an unset `background.form` falls back to prose. `"form": "verse"` with no
 `meter_zh` exits with an error about `meter_zh`. That may be intended: verse
 needs a meter. Decide, then document it in `docs/book-file.md`. From a code
 read on 2026-11-18; not reproduced.
+
+## 5. No way to fix one detail in a picked image
+
+A picked page with one flaw (a beard, stray text on a package, a missing
+prop) must be generated again from the prompt, and a new seed loses the
+composition. Often the redo is no better and the old pick stays. `--style
+paint` already sends a filed image to Kontext. An `--style edit --instruction
+"..."` mode could send the filed colour art with a short instruction ("remove
+the beard; change nothing else") and land the result in `_incoming/`. Seen
+2026-11-18: about a dozen picked pages across seven books have a beard the
+prompt forbids. Not yet tested whether Kontext keeps a childlike style intact.
 
 ## Settled
 
