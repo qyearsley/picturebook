@@ -16,9 +16,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
+from picturebook import backends
 from picturebook import check as check_verse
 from picturebook import generate as generate_images
 from picturebook import importer as import_images
@@ -332,6 +334,43 @@ class PlaceTest(unittest.TestCase):
         with Image.open(target) as out:
             self.assertEqual(out.size, (10, 20))
 
+
+
+class ReplicateRetryTests(unittest.TestCase):
+    """A dropped connection while polling is retried; starting is not."""
+
+    def setUp(self):
+        self.backend = backends.ReplicateBackend.__new__(backends.ReplicateBackend)
+        sleep = mock.patch.object(backends.time, "sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+        quiet = mock.patch("builtins.print")
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    @staticmethod
+    def reply(body: dict):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(body).encode()
+        return response
+
+    def test_poll_recovers_after_reset(self):
+        effects = [ConnectionResetError(54, "reset"), self.reply({"status": "succeeded"})]
+        with mock.patch.object(backends.urllib.request, "urlopen", side_effect=effects):
+            self.assertEqual(self.backend._call("https://x/p/1", "k"), {"status": "succeeded"})
+
+    def test_poll_gives_up_on_one_page(self):
+        resets = [ConnectionResetError(54, "reset")] * (backends.ReplicateBackend.NET_RETRIES + 1)
+        with mock.patch.object(backends.urllib.request, "urlopen", side_effect=resets):
+            with self.assertRaises(backends.PredictionFailed):
+                self.backend._call("https://x/p/1", "k")
+
+    def test_start_is_not_retried(self):
+        with mock.patch.object(backends.urllib.request, "urlopen",
+                               side_effect=ConnectionResetError(54, "reset")) as urlopen:
+            with self.assertRaises(SystemExit):
+                self.backend._call("https://x/predictions", "k", {"input": {}})
+        self.assertEqual(urlopen.call_count, 1)
 
 if __name__ == "__main__":
     unittest.main()

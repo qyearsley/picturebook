@@ -15,6 +15,7 @@ To add a backend, subclass Backend, give it a `name`, and add it to BACKENDS.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import subprocess
@@ -42,6 +43,11 @@ class PredictionFailed(Exception):
     """One prediction failed or timed out. The run can go on to the next page."""
 
 
+# A dropped or reset connection. URLError, HTTPError, TimeoutError and
+# ConnectionResetError are all OSError; IncompleteRead is an HTTPException.
+NETWORK_ERRORS = (OSError, http.client.HTTPException)
+
+
 def download(url: str) -> bytes:
     """Fetch a finished image, with retries.
 
@@ -54,7 +60,7 @@ def download(url: str) -> bytes:
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
                 return response.read()
-        except (urllib.error.URLError, TimeoutError) as err:
+        except NETWORK_ERRORS as err:
             if attempt == DOWNLOAD_TRIES - 1:
                 raise PredictionFailed(
                     f"the image was made but the download failed ({err}).\n"
@@ -246,6 +252,10 @@ class ReplicateBackend(Backend):
     # failed run.
     THROTTLE_RETRIES = 6
     THROTTLE_WAIT = 10
+    # A status check (GET) is safe to repeat, so a dropped connection is
+    # retried. Starting a prediction (POST) is not: it may already be paid for.
+    NET_RETRIES = 4
+    NET_WAIT = 2
 
     def _spec(self) -> dict:
         name = self.model or self.DEFAULT_MODEL
@@ -266,13 +276,15 @@ class ReplicateBackend(Backend):
                      "Content-Type": "application/json",
                      "User-Agent": USER_AGENT},
         )
-        for attempt in range(self.THROTTLE_RETRIES + 1):
+        throttled = dropped = 0
+        while True:
             try:
                 with urllib.request.urlopen(request, timeout=120) as response:
                     return json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as err:
                 detail = err.read().decode("utf-8", "replace")[:500]
-                if err.code == 429 and attempt < self.THROTTLE_RETRIES:
+                if err.code == 429 and throttled < self.THROTTLE_RETRIES:
+                    throttled += 1
                     try:
                         wait = float(json.loads(detail).get("retry_after", 0))
                     except (ValueError, AttributeError):
@@ -282,8 +294,18 @@ class ReplicateBackend(Backend):
                     time.sleep(wait)
                     continue
                 raise SystemExit(f"error: {url} returned {err.code}\n       {detail}") from None
-            except urllib.error.URLError as err:
-                raise SystemExit(f"error: cannot reach {url} ({err.reason})") from None
+            except NETWORK_ERRORS as err:
+                reason = getattr(err, "reason", None) or err
+                if data is not None:
+                    raise SystemExit(f"error: cannot reach {url} ({reason})") from None
+                if dropped >= self.NET_RETRIES:
+                    raise PredictionFailed(
+                        f"lost contact with Replicate ({reason}).\n"
+                        f"       The image may still finish: {url}") from None
+                dropped += 1
+                wait = self.NET_WAIT * 2 ** (dropped - 1)
+                print(f"  connection dropped ({reason}), retrying in {wait}s")
+                time.sleep(wait)
 
     def submit(self, job: Job, out_dir: Path) -> Result:
         spec = self._spec()  # a typo in --model should not ask for a token first
