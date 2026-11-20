@@ -297,6 +297,12 @@ class ReplicateBackend(Backend):
             except NETWORK_ERRORS as err:
                 reason = getattr(err, "reason", None) or err
                 if data is not None:
+                    # A reset mid-request fails this page; the next may work.
+                    # A refused or blocked connection stops the run.
+                    if isinstance(err, ConnectionResetError):
+                        raise PredictionFailed(
+                            f"connection reset while starting the image ({reason}).\n"
+                            f"       It may still have been made; check replicate.com.") from None
                     raise SystemExit(f"error: cannot reach {url} ({reason})") from None
                 if dropped >= self.NET_RETRIES:
                     raise PredictionFailed(

@@ -35,7 +35,7 @@ read on 2026-11-18; not reproduced.
 
 ## Settled
 
-- 2026-11-19: Fixed: a dropped connection while polling Replicate is retried four times (2, 4, 8, 16 s), then fails that page only. Starting a prediction is not retried, since it may be paid for. `download` also retries a reset.
+- 2026-11-19: Fixed: a dropped connection while polling Replicate is retried four times (2, 4, 8, 16 s), then fails that page only. Starting a prediction is not retried, since it may be paid for: a reset there fails that page, and a blocked connection stops the run. `download` also retries a reset.
 - 2026-11-19: Added `--style edit --instruction` and `--refs`, with the `nano-banana-pro` model, after a model test. Input images go up through the Files API.
 - 2026-11-18: Fixed: `import --resize` crops from the centre, applies EXIF rotation, and flattens transparency onto white.
 - 2026-11-18: Fixed: clean errors for a missing import folder, bad --seeds, an out-of-range --pages and an unknown --model (any backend); generate skips a page with no image key, as import does.

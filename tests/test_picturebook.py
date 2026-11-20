@@ -365,12 +365,18 @@ class ReplicateRetryTests(unittest.TestCase):
             with self.assertRaises(backends.PredictionFailed):
                 self.backend._call("https://x/p/1", "k")
 
-    def test_start_is_not_retried(self):
+    def test_start_reset_fails_one_page_without_retry(self):
         with mock.patch.object(backends.urllib.request, "urlopen",
                                side_effect=ConnectionResetError(54, "reset")) as urlopen:
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(backends.PredictionFailed):
                 self.backend._call("https://x/predictions", "k", {"input": {}})
         self.assertEqual(urlopen.call_count, 1)
+
+    def test_start_blocked_stops_the_run(self):
+        blocked = backends.urllib.error.URLError("Tunnel connection failed: 403 Forbidden")
+        with mock.patch.object(backends.urllib.request, "urlopen", side_effect=blocked):
+            with self.assertRaises(SystemExit):
+                self.backend._call("https://x/predictions", "k", {"input": {}})
 
 if __name__ == "__main__":
     unittest.main()
