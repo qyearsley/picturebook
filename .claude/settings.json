@@ -1,0 +1,7 @@
+{
+  "env": {
+    "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/",
+    "UV_DEFAULT_INDEX": "https://pypi.org/simple",
+    "UV_INDEX_URL": "https://pypi.org/simple"
+  }
+}
