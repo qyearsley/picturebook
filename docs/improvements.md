@@ -6,6 +6,7 @@
 2. `print --cast-page` crashes when the art is missing — S · open
 3. A `pinyin_overrides` entry of the wrong length is skipped silently — S · open
 4. `check` rejects a non-prose `form` that has no `meter_zh` — S · decision owed
+5. Tests can reach the network and are only run on Python 3.15 locally — S · open
 
 ## 1. No `picturebook new` command
 
@@ -32,6 +33,14 @@ Only an unset `background.form` falls back to prose. `"form": "verse"` with no
 `meter_zh` exits with an error about `meter_zh`. That may be intended: verse
 needs a meter. Decide, then document it in `docs/book-file.md`. From a code
 read on 2026-11-18; not reproduced.
+
+## 5. Tests can reach the network and are only run on Python 3.15 locally
+
+Since 2026-12-01 the test modules hide real Replicate credentials
+(`setUpModule`). Nothing stops a test that forgets a mock from making a real
+HTTP call. Patch `urllib.request.urlopen` to raise in the same `setUpModule`,
+and move the shared setup to one helper module. Also, local runs use 3.15 but
+CI uses 3.10 and 3.13, so a version-only failure shows first in CI.
 
 ## Settled
 
