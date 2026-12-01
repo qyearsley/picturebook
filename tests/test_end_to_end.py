@@ -20,6 +20,20 @@ from picturebook.bookdata import CHARACTERS_KEY, load_book, shared_file
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "pip-forgets"
 
 
+def setUpModule():
+    """Hide real credentials, so a run here behaves like one on CI."""
+    from unittest import mock
+
+    from picturebook import backends
+    env = mock.patch.dict(os.environ)
+    env.start()
+    os.environ.pop("REPLICATE_API_TOKEN", None)
+    keychain = mock.patch.object(backends, "keychain", lambda service: "")
+    keychain.start()
+    unittest.addModuleCleanup(env.stop)
+    unittest.addModuleCleanup(keychain.stop)
+
+
 def run(*argv: str) -> str:
     """Run one command and return what it printed. A non-zero exit raises."""
     out = io.StringIO()
@@ -659,3 +673,7 @@ class EditAndRefsTest(unittest.TestCase):
         self.assertIn("cannot take an image", self.fails_with(
             "generate", b, "--backend", "replicate", "--model", "flux-1.1-pro",
             "--refs", "1", "--pages", "3"))
+
+    def test_no_token_is_a_clean_error_after_the_flag_checks(self):
+        self.assertIn("no Replicate token", self.fails_with(
+            "generate", str(self.book), "--backend", "replicate", "--pages", "3"))

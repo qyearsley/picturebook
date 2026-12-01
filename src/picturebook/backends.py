@@ -314,15 +314,8 @@ class ReplicateBackend(Backend):
                 time.sleep(wait)
 
     def submit(self, job: Job, out_dir: Path) -> Result:
-        spec = self._spec()  # a typo in --model should not ask for a token first
-        key = credential("replicate")
-        if not key:
-            raise SystemExit(
-                "error: no Replicate token. Set REPLICATE_API_TOKEN, or add it to\n"
-                "       the Keychain as the generic password 'replicate-api'.\n"
-                "       Get one at replicate.com/account/api-tokens.\n"
-                "       Run with --backend manual to write a paste queue instead."
-            )
+        # A typo in --model or a bad flag combination should not ask for a token first.
+        spec = self._spec()
         supports = spec.get("supports", set())
         image_key = spec.get("image_key")
         images = ([job.source] if job.source else []) + list(job.refs)
@@ -335,6 +328,14 @@ class ReplicateBackend(Backend):
         if len(images) > 1 and not spec.get("image_list"):
             raise SystemExit(f"error: model {spec['name']!r} takes one image, so not "
                              f"--refs. Try --model nano-banana-pro")
+        key = credential("replicate")
+        if not key:
+            raise SystemExit(
+                "error: no Replicate token. Set REPLICATE_API_TOKEN, or add it to\n"
+                "       the Keychain as the generic password 'replicate-api'.\n"
+                "       Get one at replicate.com/account/api-tokens.\n"
+                "       Run with --backend manual to write a paste queue instead."
+            )
         payload = {"prompt": self.line(job), "aspect_ratio": job.aspect}
         payload.update(spec.get("fixed", {}))
         if images:

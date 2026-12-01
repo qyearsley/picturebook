@@ -31,6 +31,20 @@ from picturebook.pinyin import cells, ruby_html
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
 
+def setUpModule():
+    """Hide real credentials, so a run here behaves like one on CI."""
+    from unittest import mock
+
+    from picturebook import backends
+    env = mock.patch.dict(os.environ)
+    env.start()
+    os.environ.pop("REPLICATE_API_TOKEN", None)
+    keychain = mock.patch.object(backends, "keychain", lambda service: "")
+    keychain.start()
+    unittest.addModuleCleanup(env.stop)
+    unittest.addModuleCleanup(keychain.stop)
+
+
 class ForStyleTest(unittest.TestCase):
     """Line art drops colour and light, and nothing else."""
 
